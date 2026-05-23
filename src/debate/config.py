@@ -42,6 +42,7 @@ class IpcConfig:
     con_to_parent: str
     parent_to_pro: str
     parent_to_con: str
+    transport_type: str = "file_queue"
 
 
 @dataclass(frozen=True)
@@ -76,13 +77,15 @@ def load_config(path: Path | None = None) -> AppConfig:
     raw = tomllib.loads(config_path.read_text(encoding="utf-8"))
 
     debate = DebateConfig(**raw["debate"])
+
     llm_raw = raw["llm"]
     fallbacks = llm_raw.get("gemini_model_fallbacks", [])
     llm = LlmConfig(
         gemini_model=llm_raw["gemini_model"],
         gemini_model_fallbacks=tuple(fallbacks),
-        use_google_search=llm_raw["use_google_search"],
+        use_google_search=bool(llm_raw.get("use_google_search", False)),
     )
+
     agents = AgentsConfig(**raw["agents"])
     ipc = IpcConfig(**raw["ipc"])
     logging_cfg = LoggingConfig(**raw["logging"])
@@ -106,7 +109,7 @@ def with_custom_debate(
     con_side: str,
     topic: str,
 ) -> AppConfig:
-    """Apply runtime topic overrides (GUI or CLI) without editing config.toml."""
+    """Apply runtime topic overrides without editing config.toml."""
     debate = replace(
         config.debate,
         pro_side=pro_side.strip(),
