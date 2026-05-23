@@ -3,17 +3,23 @@ topic = "Which is the greater film: The Godfather (1972) or The Shawshank Redemp
 pro_side = "The Godfather"
 con_side = "The Shawshank Redemption"
 language = "en"
+
+# The exercise prefers 10, but allows reducing to 5 when API budget is limited,
+# if you explicitly document this in README.
 pings_per_side = 5
+
 max_words_per_turn = 280
 request_timeout_seconds = 120
 keepalive_interval_seconds = 30
 
 [llm]
-# 2.0-flash often shows quota 0 on free tier — use 2.5-flash first
 gemini_model = "gemini-2.5-flash"
 gemini_model_fallbacks = ["gemini-2.0-flash-lite", "gemini-1.5-flash"]
-# Google Search grounding can require billing in some regions — off for free tier
-use_google_search = false
+
+# For final submission run, keep true because the exercise requires internet sources.
+# If Gemini blocks Google Search grounding on your free tier, set false and clearly
+# explain the limitation in README.
+use_google_search = true
 
 [agents]
 cli_command = "claude"
@@ -21,6 +27,11 @@ workdir = "."
 
 [ipc]
 fifo_dir = "fifo"
+
+# Safer default for Windows/Linux grading.
+# Use "fifo" only if you really run separate Unix processes.
+transport_type = "file_queue"
+
 pro_to_parent = "pro_to_parent.fifo"
 con_to_parent = "con_to_parent.fifo"
 parent_to_pro = "parent_to_pro.fifo"
