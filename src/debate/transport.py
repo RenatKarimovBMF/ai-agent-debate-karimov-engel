@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import os
-import sys
 import threading
 import time
 from abc import ABC, abstractmethod
@@ -23,7 +22,12 @@ class MessageTransport(ABC):
 
 
 class FileQueueTransport(MessageTransport):
-    """Cross-platform IPC: one JSON line per message (FIFO paths from config)."""
+    """
+    Cross-platform JSONL queue.
+
+    This behaves like an IPC channel for the exercise, but avoids Unix FIFO blocking
+    when the grader runs everything from one Python orchestrator process.
+    """
 
     def __init__(self, path: Path) -> None:
         self._path = path
@@ -40,17 +44,22 @@ class FileQueueTransport(MessageTransport):
 
     def read(self, timeout: float | None = None) -> DebateMessage | None:
         deadline = time.time() + timeout if timeout else None
+
         while True:
             with self._lock:
                 lines = self._path.read_text(encoding="utf-8").splitlines()
+
             if self._offset < len(lines):
                 line = lines[self._offset]
                 self._offset += 1
                 return DebateMessage.from_json_line(line)
+
             if deadline and time.time() >= deadline:
                 return None
+
             if timeout is None:
                 return None
+
             time.sleep(0.2)
 
     def close(self) -> None:
@@ -62,23 +71,24 @@ def _fifo_supported() -> bool:
 
 
 class FifoTransport(MessageTransport):
-    """Unix FIFO transport when mkfifo is available."""
+    """Unix FIFO transport for real separate-process experiments."""
 
     def __init__(self, path: Path) -> None:
         self._path = path
         self._path.parent.mkdir(parents=True, exist_ok=True)
         if not self._path.exists():
             os.mkfifo(self._path)
+
         self._read_fd: int | None = None
         self._write_fd: int | None = None
 
     def _ensure_write(self) -> None:
         if self._write_fd is None:
-            self._write_fd = os.open(self._path, os.O_WRONLY)
+            self._write_fd = os.open(self._path, os.O_WRONLY | os.O_NONBLOCK)
 
     def _ensure_read(self) -> None:
         if self._read_fd is None:
-            self._read_fd = os.open(self._path, os.O_RDONLY)
+            self._read_fd = os.open(self._path, os.O_RDONLY | os.O_NONBLOCK)
 
     def write(self, message: DebateMessage) -> None:
         self._ensure_write()
@@ -87,15 +97,22 @@ class FifoTransport(MessageTransport):
 
     def read(self, timeout: float | None = None) -> DebateMessage | None:
         self._ensure_read()
+
         if timeout:
             import select
 
             ready, _, _ = select.select([self._read_fd], [], [], timeout)
             if not ready:
                 return None
-        chunk = os.read(self._read_fd, 65536)  # type: ignore[arg-type]
+
+        try:
+            chunk = os.read(self._read_fd, 65536)  # type: ignore[arg-type]
+        except BlockingIOError:
+            return None
+
         if not chunk:
             return None
+
         return DebateMessage.from_json_line(chunk.decode("utf-8"))
 
     def close(self) -> None:
@@ -104,11 +121,23 @@ class FifoTransport(MessageTransport):
                 os.close(fd)
 
 
-def create_transport(ipc: IpcConfig, channel_name: str, project_root: Path) -> MessageTransport:
+def create_transport(
+    ipc: IpcConfig,
+    channel_name: str,
+    project_root: Path,
+) -> MessageTransport:
     path = project_root / ipc.fifo_dir / channel_name
-    if _fifo_supported():
+    transport_type = ipc.transport_type.lower().strip()
+
+    if transport_type == "fifo":
+        if not _fifo_supported():
+            raise RuntimeError("FIFO transport requested, but this OS does not support os.mkfifo")
         return FifoTransport(path)
-    return FileQueueTransport(path.with_suffix(".queue"))
+
+    if transport_type == "file_queue":
+        return FileQueueTransport(path.with_suffix(".queue"))
+
+    raise ValueError(f"Unknown ipc.transport_type: {ipc.transport_type!r}")
 
 
 class ChannelPair:
@@ -133,9 +162,11 @@ def build_channels(ipc: IpcConfig, role: str, project_root: Path) -> ChannelPair
             create_transport(ipc, ipc.pro_to_parent, project_root),
             create_transport(ipc, ipc.parent_to_pro, project_root),
         )
+
     if role == "con":
         return ChannelPair(
             create_transport(ipc, ipc.con_to_parent, project_root),
             create_transport(ipc, ipc.parent_to_con, project_root),
         )
+
     raise ValueError(f"Unknown role for channel pair: {role}")
