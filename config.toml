@@ -1,0 +1,31 @@
+[debate]
+topic = "Which is the greater film: The Godfather (1972) or The Shawshank Redemption (1994)?"
+pro_side = "The Godfather"
+con_side = "The Shawshank Redemption"
+language = "en"
+pings_per_side = 10
+max_words_per_turn = 280
+request_timeout_seconds = 120
+keepalive_interval_seconds = 30
+
+[agents]
+cli_command = "claude"
+workdir = "."
+
+[ipc]
+fifo_dir = "fifo"
+pro_to_parent = "pro_to_parent.fifo"
+con_to_parent = "con_to_parent.fifo"
+parent_to_pro = "parent_to_pro.fifo"
+parent_to_con = "parent_to_con.fifo"
+
+[logging]
+log_dir = "logs"
+max_files = 20
+max_lines_per_file = 500
+level = "INFO"
+
+[gatekeeper]
+enabled = true
+max_total_requests = 200
+max_requests_per_agent = 80
