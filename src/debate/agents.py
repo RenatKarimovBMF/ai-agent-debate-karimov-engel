@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import re
+from urllib.parse import urlparse
 
 from debate.agent_base import BaseAgent
 from debate.config import AppConfig
@@ -16,29 +17,34 @@ from debate.models import (
     VerdictPayload,
 )
 from debate.transport import ChannelPair
-from sdk.claude_client import ClaudeAgentClient
+from sdk.llm_client import LlmClient
 
 
 class ProAgent(BaseAgent):
     def system_prompt(self) -> str:
         d = self.config.debate
-        return f"""You are the PRO debater in a formal film debate.
-Topic: {d.topic}
-Your position: {d.pro_side} is the greater film.
-Rules: Be respectful and politically appropriate. Under {d.max_words_per_turn} words per turn.
-You MUST cite at least one credible web source per turn (title + URL).
-Address the opponent's last argument directly. Never agree that Shawshank is better.
-Output ONLY valid JSON matching this schema:
-{{"text": "...", "citations": [{{"title": "...", "url": "https://..."}}]}}
-"""
+        return _debater_prompt(
+            role="PRO",
+            topic=d.topic,
+            own_side=d.pro_side,
+            opponent_side=d.con_side,
+            max_words=d.max_words_per_turn,
+        )
 
     def build_turn(self, ping: int, opponent_text: str | None) -> DebateMessage:
-        prompt = (
-            f"Ping {ping} for {self.config.debate.pro_side}. "
-            f"Opponent last said: {opponent_text or 'Opening statement — open the debate.'}"
+        prompt = _turn_prompt(
+            ping=ping,
+            own_side=self.config.debate.pro_side,
+            opponent_side=self.config.debate.con_side,
+            opponent_text=opponent_text,
         )
         raw = self.invoke_llm(prompt)
-        payload = _parse_debate_payload(raw, ping)
+        payload = _parse_debate_payload(
+            raw,
+            ping,
+            responding_to_ping=ping if opponent_text else None,
+        )
+
         return DebateMessage(
             type=MessageType.TURN,
             from_role=AgentRole.PRO,
@@ -52,23 +58,28 @@ Output ONLY valid JSON matching this schema:
 class ConAgent(BaseAgent):
     def system_prompt(self) -> str:
         d = self.config.debate
-        return f"""You are the CON debater in a formal film debate.
-Topic: {d.topic}
-Your position: {d.con_side} is the greater film.
-Rules: Be respectful and politically appropriate. Under {d.max_words_per_turn} words per turn.
-You MUST cite at least one credible web source per turn (title + URL).
-Address the opponent's last argument directly. Never agree that The Godfather is better.
-Output ONLY valid JSON matching this schema:
-{{"text": "...", "citations": [{{"title": "...", "url": "https://..."}}]}}
-"""
+        return _debater_prompt(
+            role="CON",
+            topic=d.topic,
+            own_side=d.con_side,
+            opponent_side=d.pro_side,
+            max_words=d.max_words_per_turn,
+        )
 
     def build_turn(self, ping: int, opponent_text: str | None) -> DebateMessage:
-        prompt = (
-            f"Ping {ping} for {self.config.debate.con_side}. "
-            f"Opponent last said: {opponent_text or 'Opening statement — open the debate.'}"
+        prompt = _turn_prompt(
+            ping=ping,
+            own_side=self.config.debate.con_side,
+            opponent_side=self.config.debate.pro_side,
+            opponent_text=opponent_text,
         )
         raw = self.invoke_llm(prompt)
-        payload = _parse_debate_payload(raw, ping)
+        payload = _parse_debate_payload(
+            raw,
+            ping,
+            responding_to_ping=ping if opponent_text else None,
+        )
+
         return DebateMessage(
             type=MessageType.TURN,
             from_role=AgentRole.CON,
@@ -80,13 +91,13 @@ Output ONLY valid JSON matching this schema:
 
 
 class ParentAgent(BaseAgent):
-    """Judge/host — relays messages, no tie allowed."""
+    """Judge/host — relays messages, records transcript, and declares a non-tie winner."""
 
     def __init__(
         self,
         config: AppConfig,
         gatekeeper: Gatekeeper,
-        client: ClaudeAgentClient,
+        client: LlmClient,
         session_id: str,
         pro_channel: ChannelPair,
         con_channel: ChannelPair,
@@ -97,13 +108,21 @@ class ParentAgent(BaseAgent):
         self._history: list[str] = []
 
     def system_prompt(self) -> str:
-        return f"""You are the PARENT judge in a mediated debate.
-Topic: {self.config.debate.topic}
-You do NOT debate. You relay arguments between pro and con.
-You must NOT declare a tie. Pick a winner by PERSUASION SKILL only (like the TV game 'The truth is a lie').
-Output verdict JSON only when asked:
+        d = self.config.debate
+        return f"""You are the PARENT/JUDGE agent in a mediated AI debate.
+Topic: {d.topic}
+Side PRO: {d.pro_side}
+Side CON: {d.con_side}
+
+Your job:
+1. Do not debate yourself.
+2. Judge persuasion quality, direct rebuttal quality, clarity, and source use.
+3. Do NOT judge only factual correctness.
+4. You MUST NOT declare a tie. Pick exactly one winner: "pro" or "con".
+5. Scores must be different, and the winner must have the higher score.
+
+When asked for the final verdict, output ONLY valid JSON:
 {{"winner": "pro"|"con", "pro_score": 0-100, "con_score": 0-100, "rationale": "...", "persuasion_notes": "..."}}
-Scores must differ. winner must match the higher score.
 """
 
     def relay_to_child(self, message: DebateMessage, target: AgentRole) -> None:
@@ -122,50 +141,133 @@ Scores must differ. winner must match the higher score.
         return channel.child_to_parent.read(timeout=timeout)
 
     def record_turn(self, message: DebateMessage) -> None:
-        side = message.from_role.value
-        self._history.append(f"[{side}] {message.payload.text}")
+        side = message.from_role.value.upper()
+        citations = ", ".join(c.url for c in message.payload.citations) or "no citations"
+        self._history.append(
+            f"[{side} ping={message.payload.ping_number}] {message.payload.text}\n"
+            f"Sources: {citations}"
+        )
 
     def render_verdict(self) -> VerdictMessage:
-        transcript = "\n".join(self._history[-40:])
+        transcript = "\n\n".join(self._history[-80:])
         prompt = (
-            "The debate is complete. Declare a winner by persuasion only. "
+            "The debate is complete. Declare exactly one winner by persuasion skill. "
+            "No tie is allowed. Consider direct rebuttals, clarity, respectful tone, and citation use.\n\n"
             f"Transcript:\n{transcript}"
         )
+
         raw = self.invoke_llm(prompt)
         data = _extract_json(raw)
+
         winner = AgentRole(data["winner"])
         if winner not in (AgentRole.PRO, AgentRole.CON):
             raise ValueError("Judge must pick pro or con")
+
         pro_score = float(data["pro_score"])
         con_score = float(data["con_score"])
+
         if pro_score == con_score:
-            pro_score, con_score = pro_score + 1, con_score
+            if winner == AgentRole.PRO:
+                pro_score = min(100.0, pro_score + 1.0)
+            else:
+                con_score = min(100.0, con_score + 1.0)
+
+        if winner == AgentRole.PRO and pro_score <= con_score:
+            pro_score = min(100.0, con_score + 1.0)
+
+        if winner == AgentRole.CON and con_score <= pro_score:
+            con_score = min(100.0, pro_score + 1.0)
+
         return VerdictMessage(
             session_id=self.session_id,
             payload=VerdictPayload(
                 winner=winner,
                 pro_score=pro_score,
                 con_score=con_score,
-                rationale=data["rationale"],
-                persuasion_notes=data["persuasion_notes"],
+                rationale=str(data["rationale"]),
+                persuasion_notes=str(data["persuasion_notes"]),
             ),
         )
+
+
+def _debater_prompt(
+    role: str,
+    topic: str,
+    own_side: str,
+    opponent_side: str,
+    max_words: int,
+) -> str:
+    return f"""You are the {role} debater in a formal AI-agent debate.
+Topic: {topic}
+Your side: {own_side}
+Opponent side: {opponent_side}
+
+Rules:
+- Be respectful and politically appropriate.
+- Stay under {max_words} words per turn.
+- Defend your assigned side. Do not switch sides and do not concede the whole debate.
+- Directly answer the opponent's previous argument when one is provided.
+- Use at least one credible web source per turn.
+- Each citation must include a real title and a real https/http URL.
+- Output ONLY valid JSON, no markdown and no explanation outside JSON.
+
+Required JSON schema:
+{{"text": "your argument", "citations": [{{"title": "source title", "url": "https://..."}}]}}
+"""
+
+
+def _turn_prompt(
+    ping: int,
+    own_side: str,
+    opponent_side: str,
+    opponent_text: str | None,
+) -> str:
+    if opponent_text:
+        opponent_part = f"Opponent ({opponent_side}) last said:\n{opponent_text}"
+    else:
+        opponent_part = "This is the opening statement. Start with your strongest framing."
+
+    return (
+        f"Ping {ping}. Argue for {own_side}.\n"
+        f"{opponent_part}\n\n"
+        "Return only the required JSON object."
+    )
 
 
 def _extract_json(text: str) -> dict:
     match = re.search(r"\{[\s\S]*\}", text)
     if not match:
         raise ValueError("No JSON object in model output")
+
     return json.loads(match.group())
 
 
-def _parse_debate_payload(raw: str, ping: int) -> DebatePayload:
+def _parse_debate_payload(
+    raw: str,
+    ping: int,
+    responding_to_ping: int | None,
+) -> DebatePayload:
     data = _extract_json(raw)
     citations = [Citation.model_validate(c) for c in data.get("citations", [])]
-    if not citations:
-        raise ValueError("Each turn must include at least one citation")
+    _validate_citations(citations)
+
     return DebatePayload(
-        text=data["text"],
+        text=str(data["text"]).strip(),
         ping_number=ping,
+        responding_to_ping=responding_to_ping,
         citations=citations,
     )
+
+
+def _validate_citations(citations: list[Citation]) -> None:
+    if not citations:
+        raise ValueError("Each turn must include at least one citation")
+
+    for citation in citations:
+        parsed = urlparse(citation.url)
+
+        if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+            raise ValueError(f"Invalid citation URL: {citation.url!r}")
+
+        if not citation.title.strip():
+            raise ValueError("Citation title cannot be empty")
