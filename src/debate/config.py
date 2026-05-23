@@ -23,6 +23,13 @@ class DebateConfig:
 
 
 @dataclass(frozen=True)
+class LlmConfig:
+    gemini_model: str
+    gemini_model_fallbacks: tuple[str, ...]
+    use_google_search: bool
+
+
+@dataclass(frozen=True)
 class AgentsConfig:
     cli_command: str
     workdir: str
@@ -55,6 +62,7 @@ class GatekeeperConfig:
 @dataclass(frozen=True)
 class AppConfig:
     debate: DebateConfig
+    llm: LlmConfig
     agents: AgentsConfig
     ipc: IpcConfig
     logging: LoggingConfig
@@ -68,6 +76,13 @@ def load_config(path: Path | None = None) -> AppConfig:
     raw = tomllib.loads(config_path.read_text(encoding="utf-8"))
 
     debate = DebateConfig(**raw["debate"])
+    llm_raw = raw["llm"]
+    fallbacks = llm_raw.get("gemini_model_fallbacks", [])
+    llm = LlmConfig(
+        gemini_model=llm_raw["gemini_model"],
+        gemini_model_fallbacks=tuple(fallbacks),
+        use_google_search=llm_raw["use_google_search"],
+    )
     agents = AgentsConfig(**raw["agents"])
     ipc = IpcConfig(**raw["ipc"])
     logging_cfg = LoggingConfig(**raw["logging"])
@@ -75,6 +90,7 @@ def load_config(path: Path | None = None) -> AppConfig:
 
     return AppConfig(
         debate=debate,
+        llm=llm,
         agents=agents,
         ipc=ipc,
         logging=logging_cfg,

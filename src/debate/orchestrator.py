@@ -11,7 +11,7 @@ from debate.logging_setup import setup_logging
 from debate.models import AgentRole, DebateMessage, MessageType
 from debate.transport import build_channels
 from debate.watchdog import Watchdog
-from sdk.claude_client import ClaudeAgentClient
+from sdk.llm_client import LlmClient
 
 logger = logging.getLogger("debate.orchestrator")
 
@@ -27,10 +27,17 @@ class DebateOrchestrator:
         self.session_id = str(uuid.uuid4())[:8]
         setup_logging(config.logging)
         self.gatekeeper = Gatekeeper(config.gatekeeper)
-        self.client = ClaudeAgentClient(
+        self.client = LlmClient(
             cli_command=config.agents.cli_command,
             workdir=config.project_root / config.agents.workdir,
             timeout_seconds=config.debate.request_timeout_seconds,
+            gemini_model=config.llm.gemini_model,
+            gemini_fallback_models=config.llm.gemini_model_fallbacks,
+            use_google_search=config.llm.use_google_search,
+        )
+        logger.info(
+            "LLM provider",
+            extra={"extra_data": {"provider": self.client.active_provider()}},
         )
         root = config.project_root
         self._pro_channels = build_channels(config.ipc, "pro", root)

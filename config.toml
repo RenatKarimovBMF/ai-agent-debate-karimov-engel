@@ -3,10 +3,17 @@ topic = "Which is the greater film: The Godfather (1972) or The Shawshank Redemp
 pro_side = "The Godfather"
 con_side = "The Shawshank Redemption"
 language = "en"
-pings_per_side = 10
+pings_per_side = 5
 max_words_per_turn = 280
 request_timeout_seconds = 120
 keepalive_interval_seconds = 30
+
+[llm]
+# 2.0-flash often shows quota 0 on free tier — use 2.5-flash first
+gemini_model = "gemini-2.5-flash"
+gemini_model_fallbacks = ["gemini-2.0-flash-lite", "gemini-1.5-flash"]
+# Google Search grounding can require billing in some regions — off for free tier
+use_google_search = false
 
 [agents]
 cli_command = "claude"

@@ -12,10 +12,10 @@ import tkinter as tk
 from pathlib import Path
 from tkinter import messagebox, scrolledtext
 
-from dotenv import load_dotenv
-
 from debate.config import load_config, with_custom_debate
+from debate.env_loader import ensure_env_loaded, gemini_key_hint
 from debate.orchestrator import DebateOrchestrator
+from sdk.llm_client import LlmClient
 
 # Cinematic palette
 BG = "#0f0f1a"
@@ -35,7 +35,9 @@ class DebateGui(tk.Tk):
         self.configure(bg=BG)
         self._running = False
         self._build_ui()
+        ensure_env_loaded()
         self._load_defaults()
+        self._refresh_env_status()
 
     def _build_ui(self) -> None:
         header = tk.Frame(self, bg=PANEL, padx=24, pady=20)
@@ -118,7 +120,9 @@ class DebateGui(tk.Tk):
         ).pack(side=tk.LEFT, padx=(12, 0))
 
         self.status = tk.Label(body, text="Ready", font=("Segoe UI", 9), fg=MUTED, bg=BG)
-        self.status.pack(anchor=tk.W, pady=(4, 4))
+        self.status.pack(anchor=tk.W, pady=(4, 0))
+        self.env_status = tk.Label(body, text="", font=("Segoe UI", 8), fg=MUTED, bg=BG)
+        self.env_status.pack(anchor=tk.W, pady=(0, 4))
 
         log_frame = tk.LabelFrame(
             body,
@@ -186,6 +190,23 @@ class DebateGui(tk.Tk):
     def _set_status(self, msg: str) -> None:
         self.status.config(text=msg)
 
+    def _refresh_env_status(self) -> None:
+        ensure_env_loaded()
+        try:
+            cfg = load_config()
+            client = LlmClient(
+                cli_command=cfg.agents.cli_command,
+                workdir=cfg.project_root / cfg.agents.workdir,
+                gemini_model=cfg.llm.gemini_model,
+                gemini_fallback_models=cfg.llm.gemini_model_fallbacks,
+                use_google_search=cfg.llm.use_google_search,
+            )
+            provider = client.active_provider()
+            hint = gemini_key_hint()
+            self.env_status.config(text=f"LLM: {provider} | {hint}")
+        except Exception as exc:
+            self.env_status.config(text=f"LLM setup error: {exc}")
+
     def _validate(self) -> tuple[str, str, str] | None:
         pro = self.pro_entry.get().strip()
         con = self.con_entry.get().strip()
@@ -213,6 +234,7 @@ class DebateGui(tk.Tk):
 
         def worker() -> None:
             try:
+                ensure_env_loaded()
                 base = load_config()
                 config = with_custom_debate(base, pro_side=pro, con_side=con, topic=topic)
                 orch = DebateOrchestrator(config)
@@ -242,7 +264,7 @@ class DebateGui(tk.Tk):
 
 
 def main() -> int:
-    load_dotenv()
+    ensure_env_loaded()
     app = DebateGui()
     app.mainloop()
     return 0

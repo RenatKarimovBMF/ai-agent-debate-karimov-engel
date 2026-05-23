@@ -1,5 +1,5 @@
 """SDK layer — isolates CLI/API from orchestration (Exercise 02 §8.6)."""
 
-from sdk.claude_client import ClaudeAgentClient, ClaudeResponse
+from sdk.llm_client import LlmClient, LlmResponse
 
-__all__ = ["ClaudeAgentClient", "ClaudeResponse"]
+__all__ = ["LlmClient", "LlmResponse"]

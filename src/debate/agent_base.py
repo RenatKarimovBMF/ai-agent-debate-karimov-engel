@@ -1,14 +1,13 @@
 from __future__ import annotations
 
 import logging
-import os
 from abc import ABC, abstractmethod
 
 from debate.config import AppConfig
 from debate.gatekeeper import Gatekeeper
-from debate.models import AgentRole, DebateMessage, MessageType
+from debate.models import AgentRole, DebateMessage
 from debate.transport import ChannelPair
-from sdk.claude_client import ClaudeAgentClient
+from sdk.llm_client import LlmClient
 
 logger = logging.getLogger("debate.agent")
 
@@ -22,7 +21,7 @@ class BaseAgent(ABC):
         config: AppConfig,
         channels: ChannelPair | None,
         gatekeeper: Gatekeeper,
-        client: ClaudeAgentClient,
+        client: LlmClient,
         session_id: str,
     ) -> None:
         self.role = role
@@ -42,18 +41,7 @@ class BaseAgent(ABC):
 
     def invoke_llm(self, user_prompt: str) -> str:
         self.gatekeeper.check(self.role)
-        system = self.system_prompt()
-        if os.environ.get("ANTHROPIC_API_KEY"):
-            response = self.client.prompt_api(system, user_prompt)
-        else:
-            try:
-                response = self.client.prompt(system, user_prompt)
-            except (RuntimeError, FileNotFoundError, TimeoutError) as exc:
-                raise RuntimeError(
-                    "Claude CLI failed and no ANTHROPIC_API_KEY in .env. "
-                    "Either install Claude CLI or set ANTHROPIC_API_KEY and run: "
-                    "pip install -r requirements.txt"
-                ) from exc
+        response = self.client.complete(self.system_prompt(), user_prompt)
         self.gatekeeper.record(self.role)
         return response.text
 

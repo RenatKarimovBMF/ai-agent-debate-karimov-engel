@@ -4,14 +4,13 @@ import argparse
 import sys
 from pathlib import Path
 
-from dotenv import load_dotenv
-
 from debate.config import load_config
+from debate.env_loader import ensure_env_loaded
 from debate.orchestrator import DebateOrchestrator
 
 
 def main(argv: list[str] | None = None) -> int:
-    load_dotenv()
+    ensure_env_loaded()
     parser = argparse.ArgumentParser(
         description="AI Agent Debate — The Godfather vs The Shawshank Redemption"
     )
@@ -49,6 +48,17 @@ def main(argv: list[str] | None = None) -> int:
             config, pro_side=args.pro, con_side=args.con, topic=args.topic
         )
     if args.dry_run:
+        from sdk.llm_client import LlmClient
+
+        client = LlmClient(
+            cli_command=config.agents.cli_command,
+            workdir=config.project_root / config.agents.workdir,
+            timeout_seconds=config.debate.request_timeout_seconds,
+            gemini_model=config.llm.gemini_model,
+            gemini_fallback_models=config.llm.gemini_model_fallbacks,
+            use_google_search=config.llm.use_google_search,
+        )
+        print(f"LLM provider: {client.active_provider()}")
         print(f"Topic: {config.debate.topic}")
         print(f"Pings per side: {config.debate.pings_per_side}")
         print(f"Pro: {config.debate.pro_side} | Con: {config.debate.con_side}")

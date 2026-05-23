@@ -12,6 +12,15 @@
 | Con | `ConAgent` / skill `debate-con-shawshank` | The Shawshank Redemption is the greater film |
 | Parent | `ParentAgent` / skill `debate-parent-judge` | Host + judge (persuasion only, **no tie**) |
 
+## Free Gemini setup (start here)
+
+1. Get a key: **https://aistudio.google.com/apikey** (free, no credit card in most regions)
+2. `copy .env.example .env` and set `GEMINI_API_KEY=AIza...` and `LLM_PROVIDER=gemini`
+3. `pip install -r requirements.txt`
+4. `python -m debate.main --dry-run` → should print `LLM provider: gemini`
+
+Full guide: [docs/GEMINI_SETUP.md](docs/GEMINI_SETUP.md)
+
 ## Requirements checklist
 
 - [x] Three agents (parent, pro, con) — mediated flow only
