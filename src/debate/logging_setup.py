@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import logging
+import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -30,6 +31,7 @@ class RotatingJsonlHandler(logging.Handler):
     def _rotate_if_needed(self) -> None:
         if self._line_count < self._config.max_lines_per_file:
             return
+
         self._file.close()
         self._line_count = 0
         self._current_path = self._next_path()
@@ -42,8 +44,10 @@ class RotatingJsonlHandler(logging.Handler):
             "logger": record.name,
             "message": record.getMessage(),
         }
+
         if hasattr(record, "extra_data"):
             entry["data"] = record.extra_data  # type: ignore[attr-defined]
+
         self._file.write(json.dumps(entry, ensure_ascii=False) + "\n")
         self._file.flush()
         self._line_count += 1
@@ -55,9 +59,31 @@ class RotatingJsonlHandler(logging.Handler):
 
 
 def setup_logging(config: LoggingConfig) -> logging.Logger:
+    """
+    Configure both:
+    1. JSONL logs in logs/debate_000.jsonl
+    2. Human-readable terminal logs while the debate is running
+    """
+
     logger = logging.getLogger("debate")
     logger.setLevel(getattr(logging, config.level.upper(), logging.INFO))
-    if not logger.handlers:
-        handler = RotatingJsonlHandler(config)
-        logger.addHandler(handler)
+    logger.propagate = False
+
+    has_json_handler = any(isinstance(h, RotatingJsonlHandler) for h in logger.handlers)
+    has_console_handler = any(getattr(h, "_debate_console", False) for h in logger.handlers)
+
+    if not has_json_handler:
+        json_handler = RotatingJsonlHandler(config)
+        json_handler.setLevel(getattr(logging, config.level.upper(), logging.INFO))
+        logger.addHandler(json_handler)
+
+    if not has_console_handler:
+        console_handler = logging.StreamHandler(sys.stdout)
+        console_handler._debate_console = True  # type: ignore[attr-defined]
+        console_handler.setLevel(getattr(logging, config.level.upper(), logging.INFO))
+        console_handler.setFormatter(
+            logging.Formatter("[%(asctime)s] %(levelname)s: %(message)s", "%H:%M:%S")
+        )
+        logger.addHandler(console_handler)
+
     return logger
