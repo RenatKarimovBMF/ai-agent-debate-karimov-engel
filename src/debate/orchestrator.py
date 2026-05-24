@@ -3,6 +3,7 @@ from __future__ import annotations
 import logging
 import time
 import uuid
+from collections.abc import Callable
 from pathlib import Path
 
 from debate.agents import ConAgent, ParentAgent, ProAgent
@@ -16,19 +17,30 @@ from sdk.llm_client import LlmClient
 
 logger = logging.getLogger("debate.orchestrator")
 
+ProgressCallback = Callable[[str], None]
+
 
 class DebateOrchestrator:
     """
     Python orchestrator for three logical agents.
 
-    The child agents never exchange data directly. Every turn is written to the
-    child→parent channel, read by the parent, then relayed through the
-    parent→other-child channel.
+    The child agents never exchange data directly.
+    Every turn goes:
+
+        child -> parent -> other child
+
+    The optional progress_callback is used by the GUI to show live debate flow.
+    Terminal users still see the same flow through normal logging.
     """
 
-    def __init__(self, config: AppConfig) -> None:
+    def __init__(
+        self,
+        config: AppConfig,
+        progress_callback: ProgressCallback | None = None,
+    ) -> None:
         self.config = config
         self.session_id = str(uuid.uuid4())[:8]
+        self._progress_callback = progress_callback
 
         setup_logging(config.logging)
 
@@ -43,7 +55,8 @@ class DebateOrchestrator:
         )
 
         logger.info(
-            "LLM provider",
+            "LLM provider: %s",
+            self.client.active_provider(),
             extra={"extra_data": {"provider": self.client.active_provider()}},
         )
 
@@ -81,6 +94,17 @@ class DebateOrchestrator:
         self._last_heartbeat = time.monotonic()
         self._watchdogs: list[Watchdog] = []
 
+    def _progress(self, message: str) -> None:
+        logger.info(message)
+        if self._progress_callback is not None:
+            self._progress_callback(message)
+
+    def _short_text(self, text: str, limit: int = 700) -> str:
+        clean = " ".join(text.split())
+        if len(clean) <= limit:
+            return clean
+        return clean[:limit].rstrip() + "..."
+
     def _clear_queues(self) -> None:
         fifo_dir = self.config.project_root / self.config.ipc.fifo_dir
         fifo_dir.mkdir(parents=True, exist_ok=True)
@@ -97,35 +121,34 @@ class DebateOrchestrator:
         return (time.monotonic() - self._last_heartbeat) < max_gap
 
     def _watchdog_restart(self) -> None:
-        # In this one-process implementation we cannot restart a single child process.
-        # We still log a visible failure; a subprocess version could relaunch the dead child here.
-        logger.error(
-            "Watchdog detected stalled orchestrator",
-            extra={"extra_data": {"session": self.session_id}},
-        )
+        message = "WATCHDOG: Debate seems stalled. Check LLM/API/network."
+        logger.error(message, extra={"extra_data": {"session": self.session_id}})
+        if self._progress_callback is not None:
+            self._progress_callback(message)
 
     def run(self) -> Path:
         self._clear_queues()
 
         pings = self.config.debate.pings_per_side
-        logger.info(
-            "Starting debate",
-            extra={
-                "extra_data": {
-                    "topic": self.config.debate.topic,
-                    "pings": pings,
-                    "session": self.session_id,
-                }
-            },
-        )
+        timeout = float(self.config.debate.request_timeout_seconds)
+
+        self._progress("=" * 72)
+        self._progress(f"SESSION: {self.session_id}")
+        self._progress(f"TOPIC: {self.config.debate.topic}")
+        self._progress(f"PRO: {self.config.debate.pro_side}")
+        self._progress(f"CON: {self.config.debate.con_side}")
+        self._progress(f"PINGS PER SIDE: {pings}")
+        self._progress(f"TIMEOUT PER LLM CALL: {timeout:.0f} seconds")
+        self._progress("=" * 72)
 
         last_pro: str | None = None
         last_con: str | None = None
-        timeout = float(self.config.debate.request_timeout_seconds)
 
         for ping in range(1, pings + 1):
             self._heartbeat()
 
+            self._progress("")
+            self._progress(f"PING {ping}/{pings} — PRO is thinking...")
             pro_msg = self.pro.build_turn(ping, last_con)
             self.pro.send(pro_msg)
 
@@ -133,6 +156,15 @@ class DebateOrchestrator:
             received_pro = self._require_message(received_pro, AgentRole.PRO, ping)
 
             self.parent.record_turn(received_pro)
+
+            pro_text = received_pro.payload.text
+            pro_sources = [citation.url for citation in received_pro.payload.citations]
+
+            self._progress(f"PRO says: {self._short_text(pro_text)}")
+            if pro_sources:
+                self._progress(f"PRO sources: {', '.join(pro_sources)}")
+
+            self._progress("PARENT: received PRO argument and relays it to CON.")
             self.parent.relay_to_child(received_pro, AgentRole.CON)
 
             relayed_to_con = self.con.receive(timeout=timeout)
@@ -140,6 +172,8 @@ class DebateOrchestrator:
 
             self._heartbeat()
 
+            self._progress("")
+            self._progress(f"PING {ping}/{pings} — CON is thinking...")
             con_msg = self.con.build_turn(ping, last_pro)
             self.con.send(con_msg)
 
@@ -147,6 +181,15 @@ class DebateOrchestrator:
             received_con = self._require_message(received_con, AgentRole.CON, ping)
 
             self.parent.record_turn(received_con)
+
+            con_text = received_con.payload.text
+            con_sources = [citation.url for citation in received_con.payload.citations]
+
+            self._progress(f"CON says: {self._short_text(con_text)}")
+            if con_sources:
+                self._progress(f"CON sources: {', '.join(con_sources)}")
+
+            self._progress("PARENT: received CON counterargument and relays it to PRO.")
             self.parent.relay_to_child(received_con, AgentRole.PRO)
 
             relayed_to_pro = self.pro.receive(timeout=timeout)
@@ -165,10 +208,24 @@ class DebateOrchestrator:
 
         self._heartbeat()
 
+        self._progress("")
+        self._progress("PARENT/JUDGE: Debate finished. Judge is choosing a winner...")
         verdict = self.parent.render_verdict()
+
         out = self.config.project_root / "logs" / f"verdict_{self.session_id}.json"
         out.parent.mkdir(parents=True, exist_ok=True)
         out.write_text(verdict.to_json_line(), encoding="utf-8")
+
+        winner = verdict.payload.winner.value.upper()
+        self._progress("")
+        self._progress("=" * 72)
+        self._progress(f"FINAL VERDICT: {winner} wins")
+        self._progress(f"PRO score: {verdict.payload.pro_score}")
+        self._progress(f"CON score: {verdict.payload.con_score}")
+        self._progress(f"Judge rationale: {verdict.payload.rationale}")
+        self._progress(f"Persuasion notes: {verdict.payload.persuasion_notes}")
+        self._progress(f"Verdict saved to: {out}")
+        self._progress("=" * 72)
 
         logger.info("Verdict", extra={"extra_data": verdict.model_dump()})
         return out
@@ -180,13 +237,17 @@ class DebateOrchestrator:
         ping: int,
     ) -> DebateMessage:
         if message is None:
-            raise TimeoutError(f"No message received for {expected_original_sender.value} ping {ping}")
+            raise TimeoutError(
+                f"No message received for {expected_original_sender.value} ping {ping}"
+            )
 
         if message.session_id != self.session_id:
             raise ValueError(f"Wrong session id in message: {message.session_id}")
 
         if message.payload.ping_number != ping:
-            raise ValueError(f"Wrong ping number: expected {ping}, got {message.payload.ping_number}")
+            raise ValueError(
+                f"Wrong ping number: expected {ping}, got {message.payload.ping_number}"
+            )
 
         if message.type not in {MessageType.TURN, MessageType.RELAY}:
             raise ValueError(f"Unexpected message type: {message.type}")
@@ -194,7 +255,10 @@ class DebateOrchestrator:
         if message.type == MessageType.TURN and message.from_role != expected_original_sender:
             raise ValueError(f"Unexpected sender: {message.from_role}")
 
-        if message.type == MessageType.RELAY and message.to_role not in {AgentRole.PRO, AgentRole.CON}:
+        if message.type == MessageType.RELAY and message.to_role not in {
+            AgentRole.PRO,
+            AgentRole.CON,
+        }:
             raise ValueError(f"Bad relay target: {message.to_role}")
 
         return message
